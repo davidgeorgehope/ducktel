@@ -2,6 +2,7 @@ package receiver
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -516,6 +517,27 @@ func unmarshalOTLP(req *http.Request, msg proto.Message) error {
 		return fmt.Errorf("reading body: %w", err)
 	}
 	defer req.Body.Close()
+
+	// OTLP/HTTP senders may compress (the spec requires receivers to accept
+	// gzip; Traefik's exporter always uses it). The decompressed size has the
+	// same cap, so a small compressed body cannot expand without limit.
+	switch enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding"))); enc {
+	case "", "identity":
+	case "gzip":
+		zr, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			return fmt.Errorf("gzip body: %w", err)
+		}
+		body, err = io.ReadAll(io.LimitReader(zr, maxBodyBytes+1))
+		if err != nil {
+			return fmt.Errorf("gzip body: %w", err)
+		}
+		if len(body) > maxBodyBytes {
+			return fmt.Errorf("decompressed body exceeds %d bytes", maxBodyBytes)
+		}
+	default:
+		return fmt.Errorf("unsupported content encoding %q", enc)
+	}
 
 	ct := req.Header.Get("Content-Type")
 	switch {
