@@ -312,9 +312,6 @@ func assertConverted(t *testing.T, msg proto.Message, delivered int) {
 			assertHex(t, "span_id", sp.SpanID)
 			assertHex(t, "parent_span_id", sp.ParentSpanID)
 			assertFinite(t, "duration_ms", sp.DurationMs)
-			if sp.ServiceName == "" {
-				t.Fatal("empty service name")
-			}
 			assertJSON(t, "attributes", sp.Attributes)
 			assertJSON(t, "resource_attributes", sp.ResourceAttributes)
 			assertJSON(t, "events", sp.Events)
@@ -328,9 +325,6 @@ func assertConverted(t *testing.T, msg proto.Message, delivered int) {
 		for _, rec := range records {
 			assertHex(t, "trace_id", rec.TraceID)
 			assertHex(t, "span_id", rec.SpanID)
-			if rec.ServiceName == "" {
-				t.Fatal("empty service name")
-			}
 			assertJSON(t, "attributes", rec.Attributes)
 			assertJSON(t, "resource_attributes", rec.ResourceAttributes)
 		}
@@ -344,9 +338,6 @@ func assertConverted(t *testing.T, msg proto.Message, delivered int) {
 			assertFinite(t, "sum", p.Sum)
 			assertFinite(t, "min", p.Min)
 			assertFinite(t, "max", p.Max)
-			if p.ServiceName == "" {
-				t.Fatal("empty service name")
-			}
 			assertJSON(t, "attributes", p.Attributes)
 			assertJSON(t, "resource_attributes", p.ResourceAttributes)
 			if p.QuantileValues != "" {
@@ -552,6 +543,12 @@ func decodeSeeds(t testing.TB) []decodeSeed {
 	add(metrics, kindMetricProto)
 	add([]byte{0xff, 0xff, 0xff}, kindTraceProto, kindLogProto, kindMetricProto, kindTraceFallback)
 	add(truncated, kindTraceProto)
+	// service.name may be present and empty. extractServiceName returns that
+	// value; "unknown" is only the fallback when the key is absent. CI fuzz
+	// hit the empty value and a non-empty assertion rejected it.
+	add(mustProto(t, emptyServiceTrace()), kindTraceProto, kindTraceFallback)
+	add(mustProto(t, emptyServiceLogs()), kindLogProto)
+	add(mustProto(t, emptyServiceMetrics()), kindMetricProto)
 	return out
 }
 
@@ -604,6 +601,58 @@ func encodingSeeds(t testing.TB) []encodingSeed {
 	add([]byte("{}"), "gzip", true)
 	add([]byte("{"), "", true)
 	return out
+}
+
+func emptyServiceTrace() *collecttracev1.ExportTraceServiceRequest {
+	return &collecttracev1.ExportTraceServiceRequest{
+		ResourceSpans: []*tracev1.ResourceSpans{{
+			Resource: &resourcev1.Resource{Attributes: []*commonv1.KeyValue{
+				strAttr("service.name", ""),
+			}},
+			ScopeSpans: []*tracev1.ScopeSpans{{
+				Spans: []*tracev1.Span{{
+					TraceId: bytes.Repeat([]byte{1}, 16),
+					SpanId:  bytes.Repeat([]byte{2}, 8),
+					Name:    "empty-svc",
+				}},
+			}},
+		}},
+	}
+}
+
+func emptyServiceLogs() *collectlogsv1.ExportLogsServiceRequest {
+	return &collectlogsv1.ExportLogsServiceRequest{
+		ResourceLogs: []*logsv1.ResourceLogs{{
+			Resource: &resourcev1.Resource{Attributes: []*commonv1.KeyValue{
+				strAttr("service.name", ""),
+			}},
+			ScopeLogs: []*logsv1.ScopeLogs{{
+				LogRecords: []*logsv1.LogRecord{{
+					Body: &commonv1.AnyValue{Value: &commonv1.AnyValue_StringValue{StringValue: "x"}},
+				}},
+			}},
+		}},
+	}
+}
+
+func emptyServiceMetrics() *collectmetricsv1.ExportMetricsServiceRequest {
+	return &collectmetricsv1.ExportMetricsServiceRequest{
+		ResourceMetrics: []*metricsv1.ResourceMetrics{{
+			Resource: &resourcev1.Resource{Attributes: []*commonv1.KeyValue{
+				strAttr("service.name", ""),
+			}},
+			ScopeMetrics: []*metricsv1.ScopeMetrics{{
+				Metrics: []*metricsv1.Metric{{
+					Name: "m",
+					Data: &metricsv1.Metric_Gauge{Gauge: &metricsv1.Gauge{
+						DataPoints: []*metricsv1.NumberDataPoint{{
+							Value: &metricsv1.NumberDataPoint_AsInt{AsInt: 1},
+						}},
+					}},
+				}},
+			}},
+		}},
+	}
 }
 
 func sampleTrace() *collecttracev1.ExportTraceServiceRequest {

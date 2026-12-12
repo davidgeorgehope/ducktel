@@ -95,7 +95,18 @@ jobs:
           export PATH="$tools:$PATH"
           staticcheck ./...
           govulncheck ./...
-          deadcode -test ./...
+          # deadcode prints unreachable functions and exits 0. Treat any
+          # report as a failure; a non-zero status (load error, bad flag)
+          # fails the step too.
+          set +e
+          dead_out="$(deadcode -test ./...)"
+          dead_status=$?
+          set -e
+          if [ "$dead_status" -ne 0 ] || [ -n "$dead_out" ]; then
+            printf '%s\n' "$dead_out"
+            echo "deadcode failed (status $dead_status)" >&2
+            exit 1
+          fi
 
       # Seed corpora also run under go test -race in the test job. This step
       # mutates them briefly so the targets keep compiling and the cap,
