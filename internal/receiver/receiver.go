@@ -416,7 +416,7 @@ func fillHistogramDataPoint(p *writer.MetricPoint, dp *metricsv1.HistogramDataPo
 	p.Exemplars = exemplarsToJSON(dp.GetExemplars())
 	b, _ := json.Marshal(dp.GetBucketCounts())
 	p.BucketCounts = string(b)
-	b, _ = json.Marshal(dp.GetExplicitBounds())
+	b, _ = json.Marshal(finiteFloats(dp.GetExplicitBounds()))
 	p.ExplicitBounds = string(b)
 }
 
@@ -687,8 +687,15 @@ func writeJSONString(w *bytes.Buffer, s string) {
 
 func extractServiceName(attrs []*commonv1.KeyValue) string {
 	for _, kv := range attrs {
-		if kv.GetKey() == "service.name" {
-			return kv.GetValue().GetStringValue()
+		if kv.GetKey() != "service.name" {
+			continue
+		}
+		// Missing, blank, or non-string service.name is not a usable name.
+		// GetStringValue is empty for every non-string, so an int or bool
+		// here is the same as "". A later usable value still wins.
+		s := kv.GetValue().GetStringValue()
+		if strings.TrimSpace(s) != "" {
+			return s
 		}
 	}
 	return "unknown"
@@ -728,7 +735,7 @@ func anyValueToInterface(v *commonv1.AnyValue) interface{} {
 	case *commonv1.AnyValue_IntValue:
 		return v.GetIntValue()
 	case *commonv1.AnyValue_DoubleValue:
-		return v.GetDoubleValue()
+		return safeFloat(v.GetDoubleValue())
 	case *commonv1.AnyValue_BoolValue:
 		return v.GetBoolValue()
 	case *commonv1.AnyValue_ArrayValue:
@@ -821,11 +828,23 @@ func linksToJSON(links []*tracev1.Span_Link) string {
 // safeFloat replaces NaN and ±Inf with 0. OTLP permits these in float fields,
 // but both JSON encoding and the default --format json output reject them
 // ("json: unsupported value: NaN"), and Parquet min/max statistics are
-// undefined for them. Every float read off an OTLP data point goes through
-// here so a single bad measurement cannot poison a whole query.
+// undefined for them. Every float read off an OTLP value goes through here —
+// data-point fields, explicit histogram bounds, and attribute doubles — so a
+// single bad measurement cannot poison a whole query.
 func safeFloat(f float64) float64 {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0
 	}
 	return f
+}
+
+func finiteFloats(vals []float64) []float64 {
+	if len(vals) == 0 {
+		return vals
+	}
+	out := make([]float64, len(vals))
+	for i, v := range vals {
+		out[i] = safeFloat(v)
+	}
+	return out
 }

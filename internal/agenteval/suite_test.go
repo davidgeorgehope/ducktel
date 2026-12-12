@@ -25,7 +25,7 @@ import (
 // evalSeed and evalN match the locked inputs in testharness/batch_test.go.
 const (
 	evalSeed int64 = 1
-	evalN          = 8
+	evalN    int   = 8
 )
 
 func TestTasks(t *testing.T) {

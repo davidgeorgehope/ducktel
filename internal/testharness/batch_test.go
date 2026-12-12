@@ -13,7 +13,7 @@ import (
 // n=8 produce a payment error span and a WARN log.
 const (
 	lockedSeed int64 = 1
-	lockedN          = 8
+	lockedN    int   = 8
 )
 
 func TestEmitBatchDeterministic(t *testing.T) {

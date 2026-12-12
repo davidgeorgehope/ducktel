@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("{\"resourceSpans\":[{\"scopeSpans\":[{\"spans\":[{\"traceId\":\"MDEyMzQ1Njc4OWFiY2RlZg==\",\"spanId\":\"MDEyMzQ1Njc4OWFiY2RlZg==\"}]}]}]}")
+byte('\x06')
