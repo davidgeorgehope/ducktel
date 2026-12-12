@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("\x1f\x8b")
+string("gzip")
+bool(false)

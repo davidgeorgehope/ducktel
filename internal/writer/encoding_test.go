@@ -56,7 +56,9 @@ func chunkMeta(t *testing.T, md *format.FileMetaData, column string) []format.Co
 // isDictionaryEncoded reports whether a column chunk used dictionary pages.
 func isDictionaryEncoded(c format.ColumnMetaData) bool {
 	for _, e := range c.Encoding {
-		if e == format.RLEDictionary || e == format.PlainDictionary {
+		// Data pages use RLE_DICTIONARY. PLAIN_DICTIONARY is the deprecated
+		// alias and is not what this writer records.
+		if e == format.RLEDictionary {
 			return true
 		}
 	}

@@ -27,6 +27,13 @@ node --check web/dashboard/*.js
 node --test web/dashboard/*.test.mjs
 ```
 
+The `analyze` job pins `staticcheck`, `govulncheck`, and `deadcode -test`, then runs a bounded fuzz pass. `govulncheck` scans the toolchain from the `go` line in `go.mod`.
+
+```bash
+go test -fuzz=FuzzDecodeOTLP -run='^$' -fuzztime=10s -timeout 3m ./internal/receiver
+go test -fuzz=FuzzContentEncoding -run='^$' -fuzztime=10s -timeout 3m ./internal/receiver
+```
+
 `gofmt -l .` must print nothing. Compaction tests are the slow part of `go test`.
 
 `make tla` model-checks the flush commit, the compaction reader view, and the tenant filter. It needs Java 21. The specs and the command are in [skills/formal-verification/SKILL.md](skills/formal-verification/SKILL.md). CI runs the same command.

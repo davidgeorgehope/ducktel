@@ -64,3 +64,47 @@ jobs:
 
       - name: Model check
         run: make tla
+
+  # Static analysis and a short fuzz pass run beside the race tests so the
+  # bounded -fuzztime does not add to the compaction-test critical path.
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # Pinned the same way as the actions above: exact module versions,
+      # verified by the checksum database. govulncheck scans the toolchain
+      # setup-go installed from the go line in go.mod, so a standard-library
+      # finding is fixed by bumping that line.
+      #   staticcheck v0.8.2 (2026.2.2) honnef.co/go/tools@54455593555daf6bfcf3c480faaada7de3145357
+      #   govulncheck v1.11.0 golang.org/x/vuln@039e9e7ff8de846d324f0c5d818718b35cb10194
+      #   deadcode v0.54.0 golang.org/x/tools@840f0b128bba02bc898c33841327542134e2b421
+      - name: Static analysis
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          tools="$(mktemp -d)"
+          GOBIN="$tools" go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          GOBIN="$tools" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          GOBIN="$tools" go install golang.org/x/tools/cmd/deadcode@v0.54.0
+          export PATH="$tools:$PATH"
+          staticcheck ./...
+          govulncheck ./...
+          deadcode -test ./...
+
+      # Seed corpora also run under go test -race in the test job. This step
+      # mutates them briefly so the targets keep compiling and the cap,
+      # encoding, and decode assertions stay true on new inputs. The receiver
+      # package does not link DuckDB, and -fuzztime bounds the run.
+      - name: Fuzz OTLP decode
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go test -fuzz=FuzzDecodeOTLP -run='^$' -fuzztime=10s -timeout 3m ./internal/receiver
+          go test -fuzz=FuzzContentEncoding -run='^$' -fuzztime=10s -timeout 3m ./internal/receiver
