@@ -312,6 +312,9 @@ func assertConverted(t *testing.T, msg proto.Message, delivered int) {
 			assertHex(t, "span_id", sp.SpanID)
 			assertHex(t, "parent_span_id", sp.ParentSpanID)
 			assertFinite(t, "duration_ms", sp.DurationMs)
+			if sp.ServiceName == "" {
+				t.Fatal("empty service name")
+			}
 			assertJSON(t, "attributes", sp.Attributes)
 			assertJSON(t, "resource_attributes", sp.ResourceAttributes)
 			assertJSON(t, "events", sp.Events)
@@ -325,6 +328,9 @@ func assertConverted(t *testing.T, msg proto.Message, delivered int) {
 		for _, rec := range records {
 			assertHex(t, "trace_id", rec.TraceID)
 			assertHex(t, "span_id", rec.SpanID)
+			if rec.ServiceName == "" {
+				t.Fatal("empty service name")
+			}
 			assertJSON(t, "attributes", rec.Attributes)
 			assertJSON(t, "resource_attributes", rec.ResourceAttributes)
 		}
@@ -338,6 +344,9 @@ func assertConverted(t *testing.T, msg proto.Message, delivered int) {
 			assertFinite(t, "sum", p.Sum)
 			assertFinite(t, "min", p.Min)
 			assertFinite(t, "max", p.Max)
+			if p.ServiceName == "" {
+				t.Fatal("empty service name")
+			}
 			assertJSON(t, "attributes", p.Attributes)
 			assertJSON(t, "resource_attributes", p.ResourceAttributes)
 			if p.QuantileValues != "" {
@@ -543,12 +552,13 @@ func decodeSeeds(t testing.TB) []decodeSeed {
 	add(metrics, kindMetricProto)
 	add([]byte{0xff, 0xff, 0xff}, kindTraceProto, kindLogProto, kindMetricProto, kindTraceFallback)
 	add(truncated, kindTraceProto)
-	// service.name may be present and empty. extractServiceName returns that
-	// value; "unknown" is only the fallback when the key is absent. CI fuzz
-	// hit the empty value and a non-empty assertion rejected it.
+	// Blank, whitespace, and non-string service.name must not come out empty.
+	// CI fuzz (FuzzDecodeOTLP/9c6809c350c38e10) failed on that before
+	// extractServiceName fell back to "unknown".
 	add(mustProto(t, emptyServiceTrace()), kindTraceProto, kindTraceFallback)
 	add(mustProto(t, emptyServiceLogs()), kindLogProto)
 	add(mustProto(t, emptyServiceMetrics()), kindMetricProto)
+	add(mustProto(t, oddServiceTrace()), kindTraceProto)
 	return out
 }
 
@@ -601,6 +611,69 @@ func encodingSeeds(t testing.TB) []encodingSeed {
 	add([]byte("{}"), "gzip", true)
 	add([]byte("{"), "", true)
 	return out
+}
+
+func TestServiceNameFallback(t *testing.T) {
+	if got := convertSpans(emptyServiceTrace())[0].ServiceName; got != "unknown" {
+		t.Fatalf("empty service.name = %q, want unknown", got)
+	}
+	odd := convertSpans(oddServiceTrace())
+	if odd[0].ServiceName != "unknown" {
+		t.Fatalf("blank and non-string service.name = %q, want unknown", odd[0].ServiceName)
+	}
+	if odd[1].ServiceName != "api" {
+		t.Fatalf("later usable service.name = %q, want api", odd[1].ServiceName)
+	}
+	if got := convertLogs(emptyServiceLogs())[0].ServiceName; got != "unknown" {
+		t.Fatalf("empty log service.name = %q, want unknown", got)
+	}
+	if got := convertMetrics(emptyServiceMetrics())[0].ServiceName; got != "unknown" {
+		t.Fatalf("empty metric service.name = %q, want unknown", got)
+	}
+	kept := convertSpans(&collecttracev1.ExportTraceServiceRequest{
+		ResourceSpans: []*tracev1.ResourceSpans{{
+			Resource: &resourcev1.Resource{Attributes: []*commonv1.KeyValue{
+				strAttr("service.name", " checkout "),
+			}},
+			ScopeSpans: []*tracev1.ScopeSpans{{Spans: []*tracev1.Span{{Name: "n"}}}},
+		}},
+	})
+	if kept[0].ServiceName != " checkout " {
+		t.Fatalf("service.name = %q, want a non-blank value kept as-is", kept[0].ServiceName)
+	}
+}
+
+func oddServiceTrace() *collecttracev1.ExportTraceServiceRequest {
+	return &collecttracev1.ExportTraceServiceRequest{
+		ResourceSpans: []*tracev1.ResourceSpans{
+			{
+				Resource: &resourcev1.Resource{Attributes: []*commonv1.KeyValue{
+					strAttr("service.name", " \t"),
+					{Key: "service.name", Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: 7}}},
+				}},
+				ScopeSpans: []*tracev1.ScopeSpans{{
+					Spans: []*tracev1.Span{{
+						TraceId: bytes.Repeat([]byte{3}, 16),
+						SpanId:  bytes.Repeat([]byte{4}, 8),
+						Name:    "odd-svc",
+					}},
+				}},
+			},
+			{
+				Resource: &resourcev1.Resource{Attributes: []*commonv1.KeyValue{
+					strAttr("service.name", ""),
+					strAttr("service.name", "api"),
+				}},
+				ScopeSpans: []*tracev1.ScopeSpans{{
+					Spans: []*tracev1.Span{{
+						TraceId: bytes.Repeat([]byte{5}, 16),
+						SpanId:  bytes.Repeat([]byte{6}, 8),
+						Name:    "later-svc",
+					}},
+				}},
+			},
+		},
+	}
 }
 
 func emptyServiceTrace() *collecttracev1.ExportTraceServiceRequest {

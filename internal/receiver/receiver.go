@@ -687,8 +687,15 @@ func writeJSONString(w *bytes.Buffer, s string) {
 
 func extractServiceName(attrs []*commonv1.KeyValue) string {
 	for _, kv := range attrs {
-		if kv.GetKey() == "service.name" {
-			return kv.GetValue().GetStringValue()
+		if kv.GetKey() != "service.name" {
+			continue
+		}
+		// Missing, blank, or non-string service.name is not a usable name.
+		// GetStringValue is empty for every non-string, so an int or bool
+		// here is the same as "". A later usable value still wins.
+		s := kv.GetValue().GetStringValue()
+		if strings.TrimSpace(s) != "" {
+			return s
 		}
 	}
 	return "unknown"
