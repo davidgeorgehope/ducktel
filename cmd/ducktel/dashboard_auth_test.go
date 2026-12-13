@@ -10,7 +10,7 @@ import (
 
 func TestDashboardStaticRequiresToken(t *testing.T) {
 	mux := http.NewServeMux()
-	mountDashboard(mux, "secret")
+	mountDashboard(mux, "secret", nil)
 
 	for _, path := range []string{"/dashboard", "/dashboard/", "/dashboard/app.js", "/dashboard/style.css"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -27,7 +27,7 @@ func TestDashboardStaticRequiresToken(t *testing.T) {
 
 func TestDashboardStaticAcceptsBearerAndBasic(t *testing.T) {
 	mux := http.NewServeMux()
-	mountDashboard(mux, "secret")
+	mountDashboard(mux, "secret", nil)
 
 	cases := []struct {
 		name string
@@ -60,7 +60,7 @@ func TestHealthUnaffectedByDashboardMount(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`))
 	})
-	mountDashboard(mux, "secret")
+	mountDashboard(mux, "secret", nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()

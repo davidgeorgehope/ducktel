@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/davidgeorgehope/ducktel/internal/httpauth"
+	"github.com/davidgeorgehope/ducktel/internal/keys"
 	"github.com/davidgeorgehope/ducktel/internal/telemetry"
 )
 
@@ -22,7 +23,12 @@ type Handlers struct {
 	core    *telemetry.Core
 	flusher *telemetry.Flusher
 	token   string
+	keys    *keys.Store
 }
+
+// SetKeys accepts per-client read keys alongside the shared token; a key only
+// reads the tenants it is bound to. Call before Register.
+func (h *Handlers) SetKeys(s *keys.Store) { h.keys = s }
 
 // NewHandlers builds the REST handlers. token, when non-empty, is required on
 // every route — the same read token the MCP server uses, as a bearer token or
@@ -36,7 +42,7 @@ func NewHandlers(core *telemetry.Core, flusher *telemetry.Flusher, token string)
 // can prompt. /mcp stays on httpauth.Bearer and is not registered here.
 func (h *Handlers) Register(mux *http.ServeMux) {
 	auth := func(fn http.HandlerFunc) http.Handler {
-		return logRequests(httpauth.Browser(h.token, fn))
+		return logRequests(httpauth.BrowserAuthenticate(h.token, h.keys, keys.ScopeRead, noteKey(fn)))
 	}
 	mux.Handle("GET /api/traces", auth(h.handleSearchSpans))
 	mux.Handle("GET /api/traces/{trace_id}", auth(h.handleLookupTrace))
@@ -87,10 +93,24 @@ func writeRows(w http.ResponseWriter, rows []map[string]any, cols []string) {
 // failure, 500.
 func writeErr(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
-	if telemetry.IsInvalidInput(err) {
+	switch {
+	case telemetry.IsForbidden(err):
+		status = http.StatusForbidden
+	case telemetry.IsInvalidInput(err):
 		status = http.StatusBadRequest
 	}
 	http.Error(w, err.Error(), status)
+}
+
+// tenant resolves the request's ?tenant= against the caller's key (see
+// telemetry.ResolveTenant). On error it has already written the response.
+func tenant(w http.ResponseWriter, r *http.Request) (string, bool) {
+	t, err := telemetry.ResolveTenant(httpauth.PrincipalFrom(r.Context()), r.URL.Query().Get("tenant"))
+	if err != nil {
+		writeErr(w, err)
+		return "", false
+	}
+	return t, true
 }
 
 // queryFilters parses repeated ?filter=key:value pairs (equal matches) and
@@ -152,6 +172,10 @@ func queryRange(w http.ResponseWriter, r *http.Request, minName, maxName string)
 // --- handlers ---
 
 func (h *Handlers) handleSearchSpans(w http.ResponseWriter, r *http.Request) {
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
 
 	filters, ok := queryFilters(w, r)
@@ -165,7 +189,7 @@ func (h *Handlers) handleSearchSpans(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, cols, err := h.core.SearchSpansIn(
-		q.Get("tenant"), q.Get("service_name"), filters,
+		tn, q.Get("service_name"), filters,
 		queryInt(r, "since_minutes", 0), queryInt(r, "until_minutes", 0), queryInt(r, "limit", 0), dur,
 	)
 	if err != nil {
@@ -176,6 +200,10 @@ func (h *Handlers) handleSearchSpans(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) handleSearchLogs(w http.ResponseWriter, r *http.Request) {
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
 
 	filters, ok := queryFilters(w, r)
@@ -184,7 +212,7 @@ func (h *Handlers) handleSearchLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, cols, err := h.core.SearchLogs(
-		q.Get("tenant"), q.Get("trace_id"), q.Get("service_name"), q.Get("severity"), q.Get("search"), filters,
+		tn, q.Get("trace_id"), q.Get("service_name"), q.Get("severity"), q.Get("search"), filters,
 		queryInt(r, "since_minutes", 0), queryInt(r, "until_minutes", 0), queryInt(r, "limit", 0),
 	)
 	if err != nil {
@@ -195,10 +223,13 @@ func (h *Handlers) handleSearchLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) handleLookupTrace(w http.ResponseWriter, r *http.Request) {
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 	traceID := r.PathValue("trace_id")
-	q := r.URL.Query()
 
-	rows, cols, err := h.core.LookupTrace(traceID, q.Get("tenant"), queryInt(r, "limit", 0))
+	rows, cols, err := h.core.LookupTrace(traceID, tn, queryInt(r, "limit", 0))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -209,7 +240,10 @@ func (h *Handlers) handleLookupTrace(w http.ResponseWriter, r *http.Request) {
 // handleTraceSummary is the compact counterpart of handleLookupTrace: the
 // same aggregated object the MCP trace_lookup returns by default.
 func (h *Handlers) handleTraceSummary(w http.ResponseWriter, r *http.Request) {
-	tn := r.URL.Query().Get("tenant")
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 	summary, err := h.core.SummarizeTrace(r.PathValue("trace_id"), tn)
 	if err != nil {
 		writeErr(w, err)
@@ -220,6 +254,10 @@ func (h *Handlers) handleTraceSummary(w http.ResponseWriter, r *http.Request) {
 
 // handleSlowRequests is the REST form of the slow_requests MCP tool.
 func (h *Handlers) handleSlowRequests(w http.ResponseWriter, r *http.Request) {
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
 
 	filters, ok := queryFilters(w, r)
@@ -232,7 +270,7 @@ func (h *Handlers) handleSlowRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.core.SlowRequests(q.Get("tenant"), telemetry.SlowOpts{
+	rows, err := h.core.SlowRequests(tn, telemetry.SlowOpts{
 		MetricName:  q.Get("metric_name"),
 		ServiceName: q.Get("service_name"),
 		SpanName:    q.Get("span_name"),
@@ -253,6 +291,10 @@ func (h *Handlers) handleSlowRequests(w http.ResponseWriter, r *http.Request) {
 // same scope and slow range, the same SpanComparison body.
 func (h *Handlers) handleCompareSpans(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 
 	filters, ok := queryFilters(w, r)
 	if !ok {
@@ -264,7 +306,7 @@ func (h *Handlers) handleCompareSpans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmp, err := h.core.CompareSpans(q.Get("tenant"), telemetry.CompareOpts{
+	cmp, err := h.core.CompareSpans(tn, telemetry.CompareOpts{
 		ServiceName: q.Get("service_name"),
 		SpanName:    q.Get("span_name"),
 		SpanKind:    q.Get("span_kind"),
@@ -294,6 +336,10 @@ const metricParamsHelp = "metric_name and aggregation are required. Parameters: 
 	"min_value, max_value, limit (exemplars only)"
 
 func (h *Handlers) handleQueryMetric(w http.ResponseWriter, r *http.Request) {
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
 	if q.Get("metric_name") == "" || q.Get("aggregation") == "" {
 		// Name every parameter at once: an agent calling the REST API
@@ -313,7 +359,7 @@ func (h *Handlers) handleQueryMetric(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, cols, err := h.core.QueryMetricWith(
-		q.Get("tenant"), q.Get("metric_name"), q.Get("aggregation"),
+		tn, q.Get("metric_name"), q.Get("aggregation"),
 		queryInt(r, "since_minutes", 0), q.Get("group_by"), filters,
 		telemetry.MetricOpts{Value: val, Limit: queryInt(r, "limit", 0), Step: q.Get("step"), Until: queryInt(r, "until_minutes", 0)},
 	)
@@ -325,6 +371,11 @@ func (h *Handlers) handleQueryMetric(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) handleListTenants(w http.ResponseWriter, r *http.Request) {
+	// A key bound to specific tenants already says which ones it may see.
+	if rows, ok := telemetry.KeyTenants(httpauth.PrincipalFrom(r.Context())); ok {
+		writeRows(w, rows, []string{"tenant"})
+		return
+	}
 	rows, cols, err := h.core.ListTenants()
 	if err != nil {
 		writeErr(w, err)
@@ -334,6 +385,10 @@ func (h *Handlers) handleListTenants(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) handleListServices(w http.ResponseWriter, r *http.Request) {
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
 
 	// ?source=logs lists services seen in the log signal instead of traces;
@@ -345,9 +400,9 @@ func (h *Handlers) handleListServices(w http.ResponseWriter, r *http.Request) {
 		err  error
 	)
 	if q.Get("source") == "logs" {
-		rows, cols, err = h.core.ListLogServices(q.Get("tenant"))
+		rows, cols, err = h.core.ListLogServices(tn)
 	} else {
-		rows, cols, err = h.core.ListServices(q.Get("tenant"))
+		rows, cols, err = h.core.ListServices(tn)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -357,7 +412,11 @@ func (h *Handlers) handleListServices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) handleListMetricNames(w http.ResponseWriter, r *http.Request) {
-	rows, cols, err := h.core.ListMetricNames(r.URL.Query().Get("tenant"))
+	tn, ok := tenant(w, r)
+	if !ok {
+		return
+	}
+	rows, cols, err := h.core.ListMetricNames(tn)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -373,6 +432,10 @@ func (h *Handlers) handleFlush(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "flush is not configured", http.StatusNotFound)
 		return
 	}
+	if !httpauth.PrincipalFrom(r.Context()).Has(keys.ScopeFlush) {
+		http.Error(w, "this key has no flush scope", http.StatusForbidden)
+		return
+	}
 	if err := h.flusher.Flush(r.Context()); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -386,5 +449,7 @@ func (h *Handlers) handleFlush(w http.ResponseWriter, r *http.Request) {
 // when a flush endpoint is configured.
 func (h *Handlers) handleConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]bool{"flush_enabled": h.flusher.Enabled()})
+	json.NewEncoder(w).Encode(map[string]bool{
+		"flush_enabled": h.flusher.Enabled() && httpauth.PrincipalFrom(r.Context()).Has(keys.ScopeFlush),
+	})
 }

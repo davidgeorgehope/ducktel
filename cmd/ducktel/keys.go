@@ -1,11 +1,14 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,6 +41,23 @@ func openKeys(cmd *cobra.Command, path string) (*keys.Store, error) {
 	go store.Watch(keysReloadInterval, make(chan struct{}))
 	log.Printf("keys: loaded %s (%d keys)", path, store.Len())
 	return store, nil
+}
+
+// principalFromHeader resolves an already-authenticated request's
+// Authorization header to its principal: the shared token is legacy,
+// anything else is looked up as a key.
+func principalFromHeader(token string, store *keys.Store) func(http.Header) *keys.Principal {
+	return func(h http.Header) *keys.Principal {
+		_, cred, _ := strings.Cut(h.Get("Authorization"), " ")
+		if token != "" && subtle.ConstantTimeCompare([]byte(cred), []byte(token)) == 1 {
+			return keys.LegacyPrincipal
+		}
+		if p := store.Lookup(cred); p != nil {
+			return p
+		}
+		// Unreachable behind the HTTP auth check; fail closed regardless.
+		return &keys.Principal{Name: "unknown"}
+	}
 }
 
 func keyCmd() *cobra.Command {
