@@ -59,7 +59,12 @@ type Receiver struct {
 	feedback   *feedback.Service
 	// flush makes buffered records durable on demand.
 	flush func() error
+	// quiet drops the per-batch "accepted" lines; errors still log.
+	quiet bool
 }
+
+// SetQuiet stops logging one line per accepted batch. Call before Start.
+func (r *Receiver) SetQuiet(q bool) { r.quiet = q }
 
 // New creates a receiver bound to host:port. Pass an empty host to listen on
 // all interfaces; the serve command passes "localhost" by default so a local
@@ -173,8 +178,10 @@ func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request) {
 	spans := convertSpans(exportReq)
 	if len(spans) > 0 {
 		r.consumer.Add(spans)
-		log.Printf("ingest: traces accepted %d span(s) in %s",
-			len(spans), time.Since(started).Round(time.Millisecond))
+		if !r.quiet {
+			log.Printf("ingest: traces accepted %d span(s) in %s",
+				len(spans), time.Since(started).Round(time.Millisecond))
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -243,8 +250,10 @@ func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request) {
 	records := convertLogs(exportReq)
 	if len(records) > 0 {
 		r.consumer.AddLogs(records)
-		log.Printf("ingest: logs accepted %d record(s) in %s",
-			len(records), time.Since(started).Round(time.Millisecond))
+		if !r.quiet {
+			log.Printf("ingest: logs accepted %d record(s) in %s",
+				len(records), time.Since(started).Round(time.Millisecond))
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -304,8 +313,10 @@ func (r *Receiver) handleMetrics(w http.ResponseWriter, req *http.Request) {
 	points := convertMetrics(exportReq)
 	if len(points) > 0 {
 		r.consumer.AddMetrics(points)
-		log.Printf("ingest: metrics accepted %d point(s) in %s",
-			len(points), time.Since(started).Round(time.Millisecond))
+		if !r.quiet {
+			log.Printf("ingest: metrics accepted %d point(s) in %s",
+				len(points), time.Since(started).Round(time.Millisecond))
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
