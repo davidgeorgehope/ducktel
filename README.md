@@ -214,6 +214,8 @@ Instead of, or next to, the shared tokens, `serve` and `mcp` accept a keys file 
 
 The file is re-read when it changes (checked every 30s), so adding or revoking a key needs no restart; a broken edit keeps the previous list. The shared tokens keep working unchanged, and ingest and `/api` log lines name the key (`key=shop-otel`), never the token.
 
+To see who still has to move to a key: while a keys file is configured, each sender that ingests with the shared token is logged once per process, `ingest: shared token used by service.name=… tenant.id=…`.
+
 Create a key where it will be used, so the token never travels:
 
 ```bash
