@@ -26,6 +26,7 @@ type Writer struct {
 	logs      []LogRecord
 	metrics   []MetricPoint
 	retention time.Duration // 0 disables; guarded by mu, see SetRetention
+	quiet     bool          // no log line per successful flush; see SetQuiet
 
 	// onError, if set, is called for flush failures that happen on the
 	// background ticker or at shutdown. Those paths have no caller to return
@@ -61,6 +62,10 @@ func New(dataDir string, flushInterval time.Duration, bufferSize int) *Writer {
 		cancel:        cancel,
 	}
 }
+
+// SetQuiet stops logging one line per successful flush; failures still log.
+// Call before Start.
+func (w *Writer) SetQuiet(q bool) { w.quiet = q }
 
 // OnError registers a callback for flush errors raised on background paths.
 func (w *Writer) OnError(fn func(error)) {
@@ -172,8 +177,10 @@ func (w *Writer) Flush() error {
 			log.Printf("flush: %s FAILED (%d record(s) requeued): %v", signal, n, err)
 			return
 		}
-		log.Printf("flush: %s wrote %d record(s) to %s (%s)",
-			signal, n, path, time.Since(started).Round(time.Millisecond))
+		if !w.quiet {
+			log.Printf("flush: %s wrote %d record(s) to %s (%s)",
+				signal, n, path, time.Since(started).Round(time.Millisecond))
+		}
 	}
 
 	if len(traces) > 0 {
