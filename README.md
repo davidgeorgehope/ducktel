@@ -196,6 +196,29 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $DUCKTEL_AUTH_TOKEN"
 
 `POST /flush` and `POST /feedback` take a **separate** token (`--flush-token` / `DUCKTEL_FLUSH_TOKEN`, falling back to `DUCKTEL_MCP_TOKEN`). `/flush` is a control action requested by the query side, not a data-ingest action, so the process that queries can trigger a flush without holding the OTLP ingest token. `/feedback` stores one feedback log and rejects the ingest token. It does not accept spans, metrics, or arbitrary logs. If the token would cross an untrusted network, put a TLS-terminating proxy in front — ducktel does not terminate TLS itself.
 
+#### Per-client keys (the tenant comes from the key)
+
+Instead of, or next to, the shared ingest token, `serve` accepts a keys file (`--keys-file` / `DUCKTEL_KEYS_FILE`). It holds only SHA-256 hashes, so it is not a secret and can live in a ConfigMap or in git:
+
+```json
+[
+  {"name": "shop-otel", "sha256": "<hex>", "scopes": ["ingest"],  "tenants": ["shop"]},
+  {"name": "ops",       "sha256": "<hex>", "scopes": ["flush"],   "tenants": ["*"]}
+]
+```
+
+- **ingest** key bound to one tenant: ducktel sets `tenant.id` on everything it sends, replacing whatever the sender put there. Senders only configure the header and never deal with tenants. A key for several tenants accepts only those tenants and rejects the whole request (403) otherwise; a key for all tenants (`"*"`) leaves `tenant.id` as sent, like the shared token.
+- **flush** scope allows `POST /flush` on the receiver, next to the flush token.
+
+The file is re-read when it changes (checked every 30s), so adding or revoking a key needs no restart; a broken edit keeps the previous list. The shared tokens keep working unchanged, and ingest log lines name the key (`key=shop-otel`), never the token.
+
+Create a key where it will be used, so the token never travels:
+
+```bash
+ducktel key new --name shop-otel --out ~/.config/ducktel/shop-otel.token
+# {"name":"shop-otel","sha256":"…","token_file":"…"}   <- only the hash is printed
+```
+
 ### `ducktel query`
 
 Run arbitrary SQL against traces, logs, or metrics.
