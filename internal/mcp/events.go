@@ -12,6 +12,7 @@ import (
 
 	"github.com/davidgeorgehope/ducktel/internal/events"
 	"github.com/davidgeorgehope/ducktel/internal/feedback"
+	"github.com/davidgeorgehope/ducktel/internal/telemetry"
 )
 
 const eventsExtension = "io.modelcontextprotocol/events"
@@ -120,13 +121,16 @@ func (s *Server) eventsWebhook(context.Context, *sdkmcp.ServerSession, *pollPara
 	return nil, &jsonrpc.Error{Code: -32026, Message: "Unsupported", Data: raw}
 }
 
-func (s *Server) eventsPoll(_ context.Context, _ *sdkmcp.ServerSession, params *pollParams) (*pollResult, error) {
+func (s *Server) eventsPoll(ctx context.Context, _ *sdkmcp.ServerSession, params *pollParams) (*pollResult, error) {
 	if params == nil {
 		return nil, invalid("missing params")
 	}
 	f, err := parseFilter(params.Name, params.Arguments)
 	if err != nil {
 		return nil, err
+	}
+	if f.Tenant, err = telemetry.ResolveTenant(principalFromContext(ctx), f.Tenant); err != nil {
+		return nil, invalid(err.Error())
 	}
 	maxEvents, err := boundMaxEvents(params.MaxEvents)
 	if err != nil {
@@ -170,6 +174,9 @@ func (s *Server) eventsStream(ctx context.Context, ss *sdkmcp.ServerSession, par
 	f, err := parseFilter(params.Name, params.Arguments)
 	if err != nil {
 		return nil, err
+	}
+	if f.Tenant, err = telemetry.ResolveTenant(principalFromContext(ctx), f.Tenant); err != nil {
+		return nil, invalid(err.Error())
 	}
 	nullCursor, pos, err := decodeCursor(params.Cursor)
 	if err != nil {

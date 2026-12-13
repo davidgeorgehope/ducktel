@@ -17,6 +17,7 @@ import (
 
 	"github.com/davidgeorgehope/ducktel/internal/feedback"
 	"github.com/davidgeorgehope/ducktel/internal/httpauth"
+	"github.com/davidgeorgehope/ducktel/internal/keys"
 	"github.com/davidgeorgehope/ducktel/internal/mcp"
 	"github.com/davidgeorgehope/ducktel/internal/query"
 	"github.com/davidgeorgehope/ducktel/internal/telemetry"
@@ -41,6 +42,7 @@ func mcpCmd() *cobra.Command {
 		githubToken         string
 		githubLabel         string
 		feedbackGlobalLimit int
+		keysFile            string
 	)
 
 	cmd := &cobra.Command{
@@ -214,6 +216,11 @@ Examples:
 				return err
 			}
 
+			store, err := openKeys(cmd, keysFile)
+			if err != nil {
+				return err
+			}
+
 			engine, err := query.Open(dataDir)
 			if err != nil {
 				return fmt.Errorf("opening query engine: %w", err)
@@ -229,6 +236,9 @@ Examples:
 				s := mcp.NewServer(engine, dataDir, flushURL, token)
 				s.SetDashboardURL(dashURL)
 				s.SetFeedback(feedbackSvc)
+				if store != nil {
+					s.SetPrincipalFunc(principalFromHeader(token, store))
+				}
 				s.Register(srv)
 				return srv
 			}
@@ -244,7 +254,7 @@ Examples:
 				}
 				return nil
 			}
-			return serveMCPHTTP(newServer, engine, host, port, token, basePath, flushURL, dashboard)
+			return serveMCPHTTP(newServer, engine, host, port, token, store, basePath, flushURL, dashboard)
 		},
 	}
 
@@ -254,6 +264,7 @@ Examples:
 	cmd.Flags().StringVar(&token, "auth-token", "", "Require this bearer token in HTTP mode (env: DUCKTEL_MCP_TOKEN)")
 	cmd.Flags().StringVar(&basePath, "base-path", "/mcp", "URL path to serve the MCP endpoint on in HTTP mode")
 	cmd.Flags().StringVar(&flushURL, "flush-url", "", "Writer's POST /flush endpoint, e.g. http://localhost:4318/flush; enables the flush_buffer tool (env: DUCKTEL_FLUSH_URL)")
+	cmd.Flags().StringVar(&keysFile, "keys-file", "", keysFileHelp)
 	cmd.Flags().StringVar(&feedbackURL, "feedback-url", "", "POST feedback to the running receiver, e.g. http://127.0.0.1:4318/feedback. Unset writes this process's data directory (env: DUCKTEL_FEEDBACK_URL)")
 	cmd.Flags().StringVar(&feedbackToken, "feedback-token", "", "Bearer token for --feedback-url. Falls back to the MCP auth token, then DUCKTEL_FEEDBACK_TOKEN, then DUCKTEL_FLUSH_TOKEN. Sent only when non-empty")
 	cmd.Flags().StringVar(&webhookURL, "feedback-webhook-url", "", "POST each stored report here. Off unless set. Sends the agent-written text off the machine; ducktel does not scrub it (env: DUCKTEL_FEEDBACK_WEBHOOK_URL)")
@@ -310,15 +321,16 @@ func serveMCPHTTP(
 	host string,
 	port int,
 	token string,
+	store *keys.Store,
 	basePath string,
 	flushURL string,
 	dashboard bool,
 ) error {
-	if token == "" {
+	if token == "" && store == nil {
 		// Refuse rather than silently expose everything: over the network this
 		// endpoint reads every tenant, and an unauthenticated bind is almost
 		// certainly a misconfiguration rather than an intent.
-		return errors.New("--http requires --auth-token (or DUCKTEL_MCP_TOKEN): " +
+		return errors.New("--http requires --auth-token (or DUCKTEL_MCP_TOKEN) or --keys-file: " +
 			"an unauthenticated MCP endpoint exposes all tenant data")
 	}
 
@@ -326,7 +338,7 @@ func serveMCPHTTP(
 		func(*http.Request) *sdkmcp.Server { return newServer() }, nil)
 
 	mux := http.NewServeMux()
-	mux.Handle(basePath, httpauth.Bearer(token, handler))
+	mux.Handle(basePath, httpauth.Authenticate(token, store, keys.ScopeRead, handler))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`))
@@ -340,8 +352,10 @@ func serveMCPHTTP(
 		// above stays Bearer-only.
 		core := telemetry.NewCore(engine)
 		flusher := telemetry.NewFlusher(flushURL, token)
-		webapi.NewHandlers(core, flusher, token).Register(mux)
-		mountDashboard(mux, token)
+		api := webapi.NewHandlers(core, flusher, token)
+		api.SetKeys(store)
+		api.Register(mux)
+		mountDashboard(mux, token, store)
 	}
 
 	addr := fmt.Sprintf("%s:%d", host, port)
@@ -354,7 +368,7 @@ func serveMCPHTTP(
 		IdleTimeout:       120 * time.Second,
 	}
 
-	log.Printf("mcp: listening on %s%s (auth enabled, dashboard=%v)", addr, basePath, dashboard)
+	log.Printf("mcp: listening on %s%s (auth enabled, keys=%d, dashboard=%v)", addr, basePath, store.Len(), dashboard)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
@@ -382,10 +396,13 @@ func serveMCPHTTP(
 // read token as /api. A missing token is 401 with a Basic challenge so a
 // browser prompts; curl -u 'ducktel:$TOKEN' and Authorization: Bearer both
 // work.
-func mountDashboard(mux *http.ServeMux, token string) {
-	assets := httpauth.Browser(token, http.StripPrefix("/dashboard/", http.FileServerFS(webui.FS())))
+func mountDashboard(mux *http.ServeMux, token string, store *keys.Store) {
+	guard := func(next http.Handler) http.Handler {
+		return httpauth.BrowserAuthenticate(token, store, keys.ScopeRead, next)
+	}
+	assets := guard(http.StripPrefix("/dashboard/", http.FileServerFS(webui.FS())))
 	mux.Handle("GET /dashboard/", assets)
-	mux.Handle("GET /dashboard", httpauth.Browser(token, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /dashboard", guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/dashboard/", http.StatusMovedPermanently)
 	})))
 }
