@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/davidgeorgehope/ducktel/internal/cli"
 	"github.com/davidgeorgehope/ducktel/internal/query"
 	"github.com/davidgeorgehope/ducktel/internal/savedquery"
+	"github.com/davidgeorgehope/ducktel/internal/telemetry"
 )
 
 func savedQueryCmd() *cobra.Command {
@@ -21,6 +23,8 @@ func savedQueryCmd() *cobra.Command {
 		Short:   "Manage saved queries — the LLM's checklist for periodic diagnostics",
 	}
 
+	cmd.PersistentFlags().StringVar(&stateDir, "state-dir", "", stateDirHelp)
+
 	cmd.AddCommand(savedQueryCreateCmd())
 	cmd.AddCommand(savedQueryListCmd())
 	cmd.AddCommand(savedQueryShowCmd())
@@ -29,6 +33,23 @@ func savedQueryCmd() *cobra.Command {
 	cmd.AddCommand(savedQueryRunAllCmd())
 
 	return cmd
+}
+
+// stateDir holds saved queries. Empty keeps them in --data-dir.
+var stateDir string
+
+const stateDirHelp = "Directory for saved queries, apart from the telemetry in --data-dir, so --data-dir can be read-only where queries are saved. Empty keeps them in --data-dir; a file still only in --data-dir is read from there until the first save (env: DUCKTEL_STATE_DIR)"
+
+// resolveStateDir applies DUCKTEL_STATE_DIR when --state-dir was not given.
+func resolveStateDir(cmd *cobra.Command) string {
+	if f := cmd.Flags().Lookup("state-dir"); f != nil && f.Changed {
+		return stateDir
+	}
+	return os.Getenv("DUCKTEL_STATE_DIR")
+}
+
+func newSavedStore(cmd *cobra.Command) *savedquery.Store {
+	return savedquery.NewStore(resolveStateDir(cmd), dataDir)
 }
 
 func savedQueryCreateCmd() *cobra.Command {
@@ -44,7 +65,10 @@ func savedQueryCreateCmd() *cobra.Command {
 The agent decides when to run them and what to do with the results.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store := savedquery.NewStore(dataDir)
+			if err := checkSavedSQL(cmd.Context(), args[1]); err != nil {
+				return err
+			}
+			store := newSavedStore(cmd)
 			q := savedquery.Query{
 				Name:        args[0],
 				Description: description,
@@ -70,7 +94,7 @@ func savedQueryListCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List all saved queries",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store := savedquery.NewStore(dataDir)
+			store := newSavedStore(cmd)
 			queries, err := store.List()
 			if err != nil {
 				return err
@@ -104,7 +128,7 @@ func savedQueryShowCmd() *cobra.Command {
 		Short: "Show details of a saved query including its SQL",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store := savedquery.NewStore(dataDir)
+			store := newSavedStore(cmd)
 			q, err := store.Get(args[0])
 			if err != nil {
 				return err
@@ -122,7 +146,7 @@ func savedQueryDeleteCmd() *cobra.Command {
 		Short: "Delete a saved query",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store := savedquery.NewStore(dataDir)
+			store := newSavedStore(cmd)
 			if err := store.Delete(args[0]); err != nil {
 				return err
 			}
@@ -138,7 +162,7 @@ func savedQueryRunCmd() *cobra.Command {
 		Short: "Execute a saved query and return results",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store := savedquery.NewStore(dataDir)
+			store := newSavedStore(cmd)
 			q, err := store.Get(args[0])
 			if err != nil {
 				return err
@@ -151,7 +175,7 @@ func savedQueryRunCmd() *cobra.Command {
 			defer engine.Close()
 
 			start := time.Now()
-			results, columns, queryErr := engine.Query(q.SQL)
+			results, columns, queryErr := runSavedSQL(cmd.Context(), engine, q.SQL)
 			duration := time.Since(start)
 
 			result := savedquery.RunResult{
@@ -184,7 +208,7 @@ func savedQueryRunAllCmd() *cobra.Command {
 Designed for an LLM agent's periodic check loop: one command, all the 
 diagnostics, the agent reasons about what needs attention.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store := savedquery.NewStore(dataDir)
+			store := newSavedStore(cmd)
 			queries, err := store.List()
 			if err != nil {
 				return err
@@ -204,7 +228,7 @@ diagnostics, the agent reasons about what needs attention.`,
 			var allResults []savedquery.RunResult
 			for _, q := range queries {
 				start := time.Now()
-				results, columns, queryErr := engine.Query(q.SQL)
+				results, columns, queryErr := runSavedSQL(cmd.Context(), engine, q.SQL)
 				duration := time.Since(start)
 
 				result := savedquery.RunResult{
@@ -230,4 +254,23 @@ diagnostics, the agent reasons about what needs attention.`,
 			return enc.Encode(allResults)
 		},
 	}
+}
+
+// checkSavedSQL opens the query engine only to check the statement's shape.
+func checkSavedSQL(ctx context.Context, statement string) error {
+	engine, err := query.Open(dataDir)
+	if err != nil {
+		return fmt.Errorf("opening query engine: %w", err)
+	}
+	defer engine.Close()
+	return telemetry.CheckSavedSQL(ctx, engine, statement)
+}
+
+// runSavedSQL runs a saved statement only after the same check as at create
+// time: the file it came from may have been changed since.
+func runSavedSQL(ctx context.Context, engine *query.Engine, statement string) ([]map[string]any, []string, error) {
+	if err := telemetry.CheckSavedSQL(ctx, engine, statement); err != nil {
+		return nil, nil, err
+	}
+	return engine.Query(statement)
 }

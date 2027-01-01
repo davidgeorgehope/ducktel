@@ -33,25 +33,27 @@ type RunResult struct {
 	DurationMs float64                  `json:"duration_ms"`
 }
 
-// Store manages saved queries as a JSON file in the data directory.
+// Store manages saved queries as a JSON file in the state directory.
 // No database needed — it's just a file. Fits the ducktel philosophy.
 type Store struct {
-	path string
+	path   string
+	legacy string
 }
 
-func NewStore(dataDir string) *Store {
-	return &Store{
-		path: filepath.Join(dataDir, "saved_queries.json"),
-	}
+// NewStore opens saved_queries.json in stateDir. An empty stateDir keeps it
+// in dataDir. See statePath.
+func NewStore(stateDir, dataDir string) *Store {
+	path, legacy := statePath(stateDir, dataDir, "saved_queries.json")
+	return &Store{path: path, legacy: legacy}
 }
 
 func (s *Store) load() ([]Query, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := readState(s.path, s.legacy)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("reading saved queries: %w", err)
+	}
+	if data == nil {
+		return nil, nil
 	}
 	var queries []Query
 	if err := json.Unmarshal(data, &queries); err != nil {

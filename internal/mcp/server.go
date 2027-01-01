@@ -73,10 +73,17 @@ func NewServer(engine *query.Engine, dataDir, flushURL, flushToken string) *Serv
 	return &Server{
 		core:     telemetry.NewCore(engine),
 		flusher:  telemetry.NewFlusher(flushURL, flushToken),
-		mcpSaved: savedquery.NewMCPStore(dataDir),
+		mcpSaved: savedquery.NewMCPStore("", dataDir),
 		dataDir:  dataDir,
 		events:   events.NewHub(),
 	}
+}
+
+// SetStateDir moves the saved-query file from the data directory to dir, so
+// the data directory can be mounted read-only. An empty dir keeps the data
+// directory.
+func (s *Server) SetStateDir(dir string) {
+	s.mcpSaved = savedquery.NewMCPStore(dir, s.dataDir)
 }
 
 // SetFeedback wires report storage. Nil leaves the tool registered and

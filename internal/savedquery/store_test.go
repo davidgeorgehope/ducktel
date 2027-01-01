@@ -9,7 +9,7 @@ import (
 )
 
 func TestSaveAndGet(t *testing.T) {
-	store := NewStore(t.TempDir())
+	store := NewStore("", t.TempDir())
 
 	q := Query{Name: "slow", SQL: "SELECT 1", Description: "d", Tags: []string{"a", "b"}}
 	if err := store.Save(q); err != nil {
@@ -32,7 +32,7 @@ func TestSaveAndGet(t *testing.T) {
 }
 
 func TestSaveIsUpsertNotDuplicate(t *testing.T) {
-	store := NewStore(t.TempDir())
+	store := NewStore("", t.TempDir())
 
 	if err := store.Save(Query{Name: "q", SQL: "SELECT 1"}); err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestSaveIsUpsertNotDuplicate(t *testing.T) {
 }
 
 func TestListIsSortedByName(t *testing.T) {
-	store := NewStore(t.TempDir())
+	store := NewStore("", t.TempDir())
 	for _, n := range []string{"zeta", "alpha", "mid"} {
 		if err := store.Save(Query{Name: n, SQL: "SELECT 1"}); err != nil {
 			t.Fatal(err)
@@ -89,14 +89,14 @@ func TestListIsSortedByName(t *testing.T) {
 }
 
 func TestGetMissing(t *testing.T) {
-	store := NewStore(t.TempDir())
+	store := NewStore("", t.TempDir())
 	if _, err := store.Get("nope"); err == nil {
 		t.Error("Get on a missing name should error")
 	}
 }
 
 func TestDelete(t *testing.T) {
-	store := NewStore(t.TempDir())
+	store := NewStore("", t.TempDir())
 	for _, n := range []string{"a", "b", "c"} {
 		if err := store.Save(Query{Name: n, SQL: "SELECT 1"}); err != nil {
 			t.Fatal(err)
@@ -132,7 +132,7 @@ func TestDelete(t *testing.T) {
 // TestLoadHandlesMissingFile covers the first-run path: no file yet is not an
 // error, and the store reports an empty list.
 func TestLoadHandlesMissingFile(t *testing.T) {
-	store := NewStore(t.TempDir())
+	store := NewStore("", t.TempDir())
 	got, err := store.List()
 	if err != nil {
 		t.Fatalf("List on empty dir: %v", err)
@@ -151,7 +151,7 @@ func TestLoadRejectsCorruptFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := NewStore(dir)
+	store := NewStore("", dir)
 	if _, err := store.List(); err == nil {
 		t.Error("List on a corrupt file should error, not silently return empty")
 	}
@@ -160,7 +160,7 @@ func TestLoadRejectsCorruptFile(t *testing.T) {
 // TestSaveCreatesMissingDir verifies the data dir is created on demand.
 func TestSaveCreatesMissingDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "nested", "data")
-	store := NewStore(dir)
+	store := NewStore("", dir)
 	if err := store.Save(Query{Name: "q", SQL: "SELECT 1"}); err != nil {
 		t.Fatalf("Save into a missing dir: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestSaveCreatesMissingDir(t *testing.T) {
 // humans both inspect directly.
 func TestSavedFileIsReadableJSON(t *testing.T) {
 	dir := t.TempDir()
-	store := NewStore(dir)
+	store := NewStore("", dir)
 	if err := store.Save(Query{Name: "q", SQL: "SELECT 1", Tags: []string{"x"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -149,6 +149,9 @@ Basic (any username, password is the token); a 401 on /dashboard and /api
 includes a Basic challenge so the browser will prompt. /mcp stays
 bearer-only, so existing MCP clients are unchanged.
 
+--state-dir keeps saved queries apart from the telemetry in --data-dir, so
+--data-dir can be mounted read-only and save_query still works.
+
 Examples:
   ducktel mcp --data-dir /data
   ducktel mcp --http --host 0.0.0.0 --port 4319 --auth-token "$READ_TOKEN" \
@@ -221,6 +224,8 @@ Examples:
 				return err
 			}
 
+			state := resolveStateDir(cmd)
+
 			engine, err := query.Open(dataDir)
 			if err != nil {
 				return fmt.Errorf("opening query engine: %w", err)
@@ -234,6 +239,7 @@ Examples:
 				}, mcp.SDKOptions())
 				// The flush request is authorised with this server's own token.
 				s := mcp.NewServer(engine, dataDir, flushURL, token)
+				s.SetStateDir(state)
 				s.SetDashboardURL(dashURL)
 				s.SetFeedback(feedbackSvc)
 				if store != nil {
@@ -265,6 +271,7 @@ Examples:
 	cmd.Flags().StringVar(&basePath, "base-path", "/mcp", "URL path to serve the MCP endpoint on in HTTP mode")
 	cmd.Flags().StringVar(&flushURL, "flush-url", "", "Writer's POST /flush endpoint, e.g. http://localhost:4318/flush; enables the flush_buffer tool (env: DUCKTEL_FLUSH_URL)")
 	cmd.Flags().StringVar(&keysFile, "keys-file", "", keysFileHelp)
+	cmd.Flags().StringVar(&stateDir, "state-dir", "", stateDirHelp)
 	cmd.Flags().StringVar(&feedbackURL, "feedback-url", "", "POST feedback to the running receiver, e.g. http://127.0.0.1:4318/feedback. Unset writes this process's data directory (env: DUCKTEL_FEEDBACK_URL)")
 	cmd.Flags().StringVar(&feedbackToken, "feedback-token", "", "Bearer token for --feedback-url. Falls back to the MCP auth token, then DUCKTEL_FEEDBACK_TOKEN, then DUCKTEL_FLUSH_TOKEN. Sent only when non-empty")
 	cmd.Flags().StringVar(&webhookURL, "feedback-webhook-url", "", "POST each stored report here. Off unless set. Sends the agent-written text off the machine; ducktel does not scrub it (env: DUCKTEL_FEEDBACK_WEBHOOK_URL)")

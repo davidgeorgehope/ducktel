@@ -11,7 +11,7 @@ import (
 )
 
 func TestMCPStoreSaveListGet(t *testing.T) {
-	store := NewMCPStore(t.TempDir())
+	store := NewMCPStore("", t.TempDir())
 	args := json.RawMessage(`{"tenant":"acme","service_name":"api"}`)
 	if err := store.Save(MCPSavedQuery{
 		Tenant: "acme", Name: "worker-spans", Tool: "span_search", Arguments: args,
@@ -48,7 +48,7 @@ func TestMCPStoreSaveListGet(t *testing.T) {
 }
 
 func TestMCPStoreUpsertPreservesCreatedAt(t *testing.T) {
-	store := NewMCPStore(t.TempDir())
+	store := NewMCPStore("", t.TempDir())
 	args1 := json.RawMessage(`{"tenant":"acme"}`)
 	if err := store.Save(MCPSavedQuery{Tenant: "acme", Name: "q", Tool: "list_services", Arguments: args1}); err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestMCPStoreUpsertPreservesCreatedAt(t *testing.T) {
 
 func TestMCPStoreAtomicWrite(t *testing.T) {
 	dir := t.TempDir()
-	store := NewMCPStore(dir)
+	store := NewMCPStore("", dir)
 	path := filepath.Join(dir, "mcp_saved_queries.json")
 	args := json.RawMessage(`{"tenant":"acme"}`)
 	if err := store.Save(MCPSavedQuery{Tenant: "acme", Name: "q", Tool: "list_services", Arguments: args}); err != nil {
@@ -100,7 +100,7 @@ func TestMCPStoreAtomicWrite(t *testing.T) {
 }
 
 func TestMCPStoreConcurrentSave(t *testing.T) {
-	store := NewMCPStore(t.TempDir())
+	store := NewMCPStore("", t.TempDir())
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -135,7 +135,7 @@ func TestSeparateStoresDoNotDropSaves(t *testing.T) {
 			if i%2 == 1 {
 				tenant = "other"
 			}
-			store := NewMCPStore(dir)
+			store := NewMCPStore("", dir)
 			name := fmt.Sprintf("q%02d", i)
 			args := json.RawMessage(`{"tenant":"` + tenant + `"}`)
 			if err := store.Save(MCPSavedQuery{Tenant: tenant, Name: name, Tool: "list_services", Arguments: args}); err != nil {
@@ -145,7 +145,7 @@ func TestSeparateStoresDoNotDropSaves(t *testing.T) {
 	}
 	wg.Wait()
 
-	store := NewMCPStore(dir)
+	store := NewMCPStore("", dir)
 	acme, err := store.List("acme")
 	if err != nil {
 		t.Fatal(err)

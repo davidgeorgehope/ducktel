@@ -29,7 +29,8 @@ type MCPSavedQuery struct {
 // would let two saves read the same file and the later write would drop the
 // earlier record.
 type MCPStore struct {
-	path string
+	path   string
+	legacy string
 }
 
 // fileMu serializes read-modify-write of one mcp_saved_queries.json.
@@ -44,18 +45,20 @@ func (s *MCPStore) lock() *sync.Mutex {
 	return v.(*sync.Mutex)
 }
 
-// NewMCPStore opens the tenant-scoped MCP saved-query file in dataDir.
-func NewMCPStore(dataDir string) *MCPStore {
-	return &MCPStore{path: filepath.Join(dataDir, "mcp_saved_queries.json")}
+// NewMCPStore opens the tenant-scoped MCP saved-query file in stateDir. An
+// empty stateDir keeps it in dataDir. See statePath.
+func NewMCPStore(stateDir, dataDir string) *MCPStore {
+	path, legacy := statePath(stateDir, dataDir, "mcp_saved_queries.json")
+	return &MCPStore{path: path, legacy: legacy}
 }
 
 func (s *MCPStore) load() ([]MCPSavedQuery, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := readState(s.path, s.legacy)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("reading mcp saved queries: %w", err)
+	}
+	if data == nil {
+		return nil, nil
 	}
 	var queries []MCPSavedQuery
 	if err := json.Unmarshal(data, &queries); err != nil {
