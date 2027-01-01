@@ -76,7 +76,7 @@ Global flags: `--data-dir` (default `./data`) and `--format json|table|csv` (def
 - `ducktel traces`, `ducktel logs`, and `ducktel metrics` are filtered shortcuts. `--since 0` means no time filter. `traces --limit` defaults to 20. `logs` and `metrics` default to 50.
 - `ducktel schema [traces|logs|metrics]` prints columns.
 - `ducktel services` lists service names seen in traces.
-- `ducktel saved` stores and runs SQL you want to repeat. Nothing runs it on a schedule. MCP saved queries are a separate, tenant-scoped store: `list_saved_queries`, `save_query`, and `run_saved_query`.
+- `ducktel saved` stores and runs SQL you want to repeat: one read-only SELECT or WITH over `traces`, `logs`, and `metrics`. Nothing runs it on a schedule. MCP saved queries are a separate, tenant-scoped store: `list_saved_queries`, `save_query`, and `run_saved_query`.
 - `ducktel testdata` sends synthetic OTLP to a receiver.
 - `ducktel feedback list --tenant T [--since 168h] [--limit 50]` lists agent feedback for one tenant. `ducktel feedback export` prints markdown (or `--as json` for the report fields). `--since 0` means no time lower bound. Default limit 50, cap 1000.
 - `ducktel serve` is the receiver, not a query command. Default listen address is `localhost:4318`. `POST /feedback` stores one feedback log and uses the flush token, not the OTLP ingest token. Point MCP at it with `--feedback-url http://127.0.0.1:4318/feedback`. A second `ducktel serve` on the same data directory does not store feedback.

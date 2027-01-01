@@ -3,9 +3,12 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/davidgeorgehope/ducktel/internal/query"
 )
 
 const (
@@ -23,6 +26,13 @@ const (
 // view names those internal views replace. A CTE or table alias with one of
 // these names is rejected. The check does not depend on which object DuckDB
 // would bind.
+// tenantSQLTables are the base tables sql_query may read: its tenant views.
+var tenantSQLTables = map[string]struct{}{"spans": {}, "logs": {}, "metrics": {}}
+
+// savedSQLTables are the base tables a saved query may read: the views
+// `ducktel query` defines over the whole data directory.
+var savedSQLTables = map[string]struct{}{"traces": {}, "logs": {}, "metrics": {}}
+
 var sqlRelations = map[string]struct{}{
 	"spans":            {},
 	"logs":             {},
@@ -137,6 +147,12 @@ func sqlQueryDescription(cols map[string][]string) string {
 }
 
 func allowSQL(doc string) error {
+	return allowSQLOver(doc, tenantSQLTables)
+}
+
+// allowSQLOver accepts one SELECT or WITH whose base tables are all in tables
+// (or CTEs), with no file, environment or setting functions.
+func allowSQLOver(doc string, tables map[string]struct{}) error {
 	var root map[string]any
 	if err := json.Unmarshal([]byte(doc), &root); err != nil {
 		return sqlRejected(sqlRejectShape)
@@ -168,14 +184,14 @@ func allowSQL(doc string) error {
 	default:
 		return sqlRejected(sqlRejectShape)
 	}
-	return walkSQL(node, map[string]struct{}{}, false)
+	return walkSQL(node, map[string]struct{}{}, tables, false)
 }
 
-func walkSQL(v any, ctes map[string]struct{}, relation bool) error {
+func walkSQL(v any, ctes, tables map[string]struct{}, relation bool) error {
 	switch n := v.(type) {
 	case []any:
 		for _, child := range n {
-			if err := walkSQL(child, ctes, false); err != nil {
+			if err := walkSQL(child, ctes, tables, false); err != nil {
 				return err
 			}
 		}
@@ -193,7 +209,7 @@ func walkSQL(v any, ctes map[string]struct{}, relation bool) error {
 			return err
 		}
 		if relation {
-			if err := checkRelation(n, ctes); err != nil {
+			if err := checkRelation(n, ctes, tables); err != nil {
 				return err
 			}
 		}
@@ -206,7 +222,7 @@ func walkSQL(v any, ctes map[string]struct{}, relation bool) error {
 		}
 		for key, child := range n {
 			childRelation := key == "from_table" || (typ == "JOIN" && (key == "left" || key == "right"))
-			if err := walkSQL(child, ctes, childRelation); err != nil {
+			if err := walkSQL(child, ctes, tables, childRelation); err != nil {
 				return err
 			}
 		}
@@ -260,7 +276,7 @@ func checkRelationAlias(n map[string]any) error {
 	return nil
 }
 
-func checkRelation(n map[string]any, ctes map[string]struct{}) error {
+func checkRelation(n map[string]any, ctes, tables map[string]struct{}) error {
 	typ, _ := n["type"].(string)
 	switch typ {
 	case "EMPTY", "SUBQUERY", "EXPRESSION_LIST", "SET_OPERATION_NODE":
@@ -271,7 +287,7 @@ func checkRelation(n map[string]any, ctes map[string]struct{}) error {
 		}
 		return nil
 	case "BASE_TABLE":
-		return checkBaseTable(n, ctes)
+		return checkBaseTable(n, ctes, tables)
 	case "TABLE_FUNCTION":
 		return checkTableFunction(n)
 	default:
@@ -279,7 +295,7 @@ func checkRelation(n map[string]any, ctes map[string]struct{}) error {
 	}
 }
 
-func checkBaseTable(n map[string]any, ctes map[string]struct{}) error {
+func checkBaseTable(n map[string]any, ctes, tables map[string]struct{}) error {
 	catalog, okC := n["catalog_name"].(string)
 	schema, okS := n["schema_name"].(string)
 	table, okT := n["table_name"].(string)
@@ -287,8 +303,7 @@ func checkBaseTable(n map[string]any, ctes map[string]struct{}) error {
 		return sqlRejected(sqlRejectVisible)
 	}
 	name := strings.ToLower(table)
-	switch name {
-	case "spans", "logs", "metrics":
+	if _, ok := tables[name]; ok {
 		return nil
 	}
 	if _, ok := ctes[name]; ok && !sqlRelationName(name) {
@@ -318,4 +333,25 @@ func forbiddenFunction(name string) bool {
 		return true
 	}
 	return strings.HasPrefix(n, "read_") || strings.HasPrefix(n, "getenv") || strings.Contains(n, "_scan")
+}
+
+// CheckSavedSQL accepts a saved query only if it is one read-only SELECT or
+// WITH over traces, logs and metrics, checked the same way as sql_query. A
+// saved query is SQL read back from a file and run later, possibly by an agent
+// on a timer; whoever can change that file must not be able to run COPY,
+// ATTACH, INSTALL, SET or a file-reading function through it.
+func CheckSavedSQL(ctx context.Context, e *query.Engine, statement string) error {
+	refused := errors.New("saved query refused: only one read-only SELECT or WITH over traces, logs and metrics is allowed (no COPY, ATTACH, SET, or file, environment or setting functions)")
+	statement = stripOneSemicolon(statement)
+	if statement == "" {
+		return refused
+	}
+	raw, err := e.SerializeSQL(ctx, statement)
+	if err != nil {
+		return refused
+	}
+	if allowSQLOver(raw, savedSQLTables) != nil {
+		return refused
+	}
+	return nil
 }

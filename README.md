@@ -280,6 +280,8 @@ ducktel saved run-all
 ducktel saved delete <name>
 ```
 
+A saved query must be one read-only `SELECT` or `WITH` over `traces`, `logs`, and `metrics`, checked the same way as the `sql_query` tool: no `COPY`, `ATTACH`, `INSTALL`, `SET`, DDL, and no file, environment, or setting functions. `create` refuses anything else, and `run` and `run-all` check again before running, because the statement is read back from a file that may have changed since. Use `ducktel query` for one-off SQL outside those limits.
+
 ### `ducktel feedback`
 
 List or export agent feedback stored as logs for one tenant. Reports are logs under service `ducktel.agent_feedback`.

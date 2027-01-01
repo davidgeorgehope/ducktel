@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/davidgeorgehope/ducktel/internal/cli"
 	"github.com/davidgeorgehope/ducktel/internal/query"
 	"github.com/davidgeorgehope/ducktel/internal/savedquery"
+	"github.com/davidgeorgehope/ducktel/internal/telemetry"
 )
 
 func savedQueryCmd() *cobra.Command {
@@ -63,6 +65,9 @@ func savedQueryCreateCmd() *cobra.Command {
 The agent decides when to run them and what to do with the results.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkSavedSQL(cmd.Context(), args[1]); err != nil {
+				return err
+			}
 			store := newSavedStore(cmd)
 			q := savedquery.Query{
 				Name:        args[0],
@@ -170,7 +175,7 @@ func savedQueryRunCmd() *cobra.Command {
 			defer engine.Close()
 
 			start := time.Now()
-			results, columns, queryErr := engine.Query(q.SQL)
+			results, columns, queryErr := runSavedSQL(cmd.Context(), engine, q.SQL)
 			duration := time.Since(start)
 
 			result := savedquery.RunResult{
@@ -223,7 +228,7 @@ diagnostics, the agent reasons about what needs attention.`,
 			var allResults []savedquery.RunResult
 			for _, q := range queries {
 				start := time.Now()
-				results, columns, queryErr := engine.Query(q.SQL)
+				results, columns, queryErr := runSavedSQL(cmd.Context(), engine, q.SQL)
 				duration := time.Since(start)
 
 				result := savedquery.RunResult{
@@ -249,4 +254,23 @@ diagnostics, the agent reasons about what needs attention.`,
 			return enc.Encode(allResults)
 		},
 	}
+}
+
+// checkSavedSQL opens the query engine only to check the statement's shape.
+func checkSavedSQL(ctx context.Context, statement string) error {
+	engine, err := query.Open(dataDir)
+	if err != nil {
+		return fmt.Errorf("opening query engine: %w", err)
+	}
+	defer engine.Close()
+	return telemetry.CheckSavedSQL(ctx, engine, statement)
+}
+
+// runSavedSQL runs a saved statement only after the same check as at create
+// time: the file it came from may have been changed since.
+func runSavedSQL(ctx context.Context, engine *query.Engine, statement string) ([]map[string]any, []string, error) {
+	if err := telemetry.CheckSavedSQL(ctx, engine, statement); err != nil {
+		return nil, nil, err
+	}
+	return engine.Query(statement)
 }
